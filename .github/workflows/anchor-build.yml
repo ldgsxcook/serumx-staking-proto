@@ -1,67 +1,58 @@
 name: Anchor build validation
+
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: serumx-staking-protocol
+    env:
+      ANCHOR_VERSION: '0.31.1'
+      AGAVE_VERSION: '3.1.8'
+      SBF_TOOLS_VERSION: 'v1.58'
+      RUSTUP_TOOLCHAIN: '1.91.1'
+      DEVNET_PROGRAM_ID: 'HBThsdfQz2tWqG1iAH5WHpkkLZnGMPMDbV1G4H9eBdhK'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Enable Yarn
+      - name: Install pinned build tools
         run: |
-          corepack enable
-          corepack prepare yarn@1.22.22 --activate
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev libssl-dev pkg-config clang cmake protobuf-compiler
-      - name: Install Solana CLI
-        run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/v2.1.0/install)"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sh -c "$(curl -fsSL "https://release.anza.xyz/v${AGAVE_VERSION}/install")"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-      - name: Install Anchor CLI
+          binary="anchor-${ANCHOR_VERSION}-x86_64-unknown-linux-gnu"
+          curl -fsSL "https://github.com/otter-sec/anchor/releases/download/v${ANCHOR_VERSION}/${binary}" -o "$RUNNER_TEMP/anchor"
+          chmod +x "$RUNNER_TEMP/anchor"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Use the devnet public address in the build copy
         run: |
-          cargo install --git https://github.com/coral-xyz/anchor avm --locked
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.avm/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/avm" install 0.31.1
-          "$HOME/.cargo/bin/avm" use 0.31.1
-      - name: Verify CLI versions
+          python3 scripts/set-build-program-id.py "$DEVNET_PROGRAM_ID"
+      - name: Compile the program and generate the IDL
         run: |
           solana --version
           anchor --version
           rustc --version
-          yarn --version
-      - name: Generate disposable CI program identity
-        run: |
-          mkdir -p target/deploy
-          solana-keygen new --no-bip39-passphrase --silent --outfile target/deploy/workspace-keypair.json
-          anchor keys sync
-      - name: Build program and IDL
-        run: |
-          anchor --version
-          yarn install --non-interactive
-          # Solana v2.1 platform-tools uses Cargo 1.79, which cannot parse
-          # newer toml_edit releases using Rust edition 2024.
-          cargo generate-lockfile
-          cargo update -p 'toml_edit@0.25.19+spec-1.1.0' --precise 0.25.0
-          cargo tree -i 'toml_edit@0.25.0'
-          anchor build
-          test -s target/idl/workspace.json
+          cargo-build-sbf --manifest-path programs/workspace/Cargo.toml --tools-version "$SBF_TOOLS_VERSION" -- --locked
+          mkdir -p target/idl target/types
+          anchor idl build -p workspace -o target/idl/workspace.json -t target/types/workspace.ts -- --locked
+          test -s target/deploy/workspace.so
           test -s target/types/workspace.ts
-          echo "Built program ID: $(solana-keygen pubkey target/deploy/workspace-keypair.json)"
-      - name: Upload generated IDL
+          jq -e --arg id "$DEVNET_PROGRAM_ID" '.address == $id and (.instructions | length > 0)' target/idl/workspace.json
+      - name: Upload generated IDL and types
         uses: actions/upload-artifact@v4
         with:
           name: serumx-anchor-idl
           path: |
             serumx-staking-protocol/target/idl/workspace.json
             serumx-staking-protocol/target/types/workspace.ts
+          if-no-files-found: error
           retention-days: 7
