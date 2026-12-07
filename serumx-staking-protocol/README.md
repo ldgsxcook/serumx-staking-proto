@@ -30,3 +30,16 @@ After a successful build and security review, deploy with `anchor deploy --provi
 
 ## Reproducible devnet build
 After installing the requirements, run `bash scripts/build-devnet.sh` from the project root. It prepares a local program keypair, synchronizes program IDs, installs JS dependencies, builds the Anchor program, and checks that the IDL and TypeScript types were generated. It **does not deploy**. Preserve `target/deploy/workspace-keypair.json` privately and never share it.
+
+### Build-only devnet IDL in GitHub Actions
+
+`Anchor build validation` uses the checked-in Cargo lockfile and pinned host
+and Solana build tools. In the CI checkout it sets the program's public address
+to `HBThsdfQz2tWqG1iAH5WHpkkLZnGMPMDbV1G4H9eBdhK` before compiling and verifies the
+IDL's top-level address. It never deploys or needs a wallet. The artifact
+contains only the IDL and its generated TypeScript types.
+
+The generated IDL does not include automatic account-resolution hints. Supply
+all required accounts explicitly when constructing instructions. Runtime account
+constraints are unchanged. An address match alone does not prove that the
+deployed bytecode came from this commit.
